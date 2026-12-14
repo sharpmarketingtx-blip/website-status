@@ -1,43 +1,43 @@
 [
   {
     "domain": "silverplanner.com",
-    "performance": 62,
-    "accessibility": 100,
-    "best_practices": 73,
-    "seo": 100,
-    "run_date": "2026-12-07"
+    "performance": null,
+    "accessibility": null,
+    "best_practices": null,
+    "seo": null,
+    "run_date": "2026-12-14"
   },
   {
     "domain": "aicoachtx.com",
-    "performance": 82,
-    "accessibility": 100,
-    "best_practices": 73,
-    "seo": 100,
-    "run_date": "2026-12-07"
+    "performance": null,
+    "accessibility": null,
+    "best_practices": null,
+    "seo": null,
+    "run_date": "2026-12-14"
   },
   {
     "domain": "smartmarketingtx.com",
-    "performance": 88,
-    "accessibility": 100,
-    "best_practices": 73,
-    "seo": 100,
-    "run_date": "2026-12-07"
+    "performance": null,
+    "accessibility": null,
+    "best_practices": null,
+    "seo": null,
+    "run_date": "2026-12-14"
   },
   {
     "domain": "homefinderstx.com",
-    "performance": 56,
-    "accessibility": 90,
-    "best_practices": 73,
-    "seo": 100,
-    "run_date": "2026-12-07"
+    "performance": null,
+    "accessibility": null,
+    "best_practices": null,
+    "seo": null,
+    "run_date": "2026-12-14"
   },
   {
     "domain": "tccpe.org",
-    "performance": 78,
-    "accessibility": 100,
-    "best_practices": 73,
-    "seo": 100,
-    "run_date": "2026-12-07"
+    "performance": null,
+    "accessibility": null,
+    "best_practices": null,
+    "seo": null,
+    "run_date": "2026-12-14"
   },
   {
     "domain": "poshcapital.fund",
@@ -45,6 +45,6 @@
     "accessibility": null,
     "best_practices": null,
     "seo": null,
-    "run_date": "2026-12-07"
+    "run_date": "2026-12-14"
   }
 ]
