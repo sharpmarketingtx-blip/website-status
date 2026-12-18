@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: Test one DOWN issue using does-not-exist.invalid
+        type: boolean
+        default: false
 
 permissions:
   issues: write
@@ -15,69 +20,124 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 5
     steps:
       - name: Check homepages and update outage issues
-        shell: bash
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIMULATE: ${{ github.event_name == 'workflow_dispatch' && inputs.simulate_failure }}
         run: |
-          set -euo pipefail
-          domains=(silverplanner.com aicoachtx.com smartmarketingtx.com homefinderstx.com tccpe.org poshcapital.fund)
-          results=$(mktemp -d)
-          trap 'rm -rf "$results"' EXIT
+          import ipaddress
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          import time
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from pathlib import Path
 
-          request() {
-            local code
-            if code=$(curl --silent --show-error --location --max-time 20 \
-              --output /dev/null --write-out '%{http_code}' "$1"); then
-              printf '%s' "$code"
-            else
-              printf '000'
-            fi
-          }
+          sites = ['silverplanner.com', 'aicoachtx.com', 'smartmarketingtx.com',
+                   'homefinderstx.com', 'tccpe.org', 'poshcapital.fund']
+          simulate = os.environ['SIMULATE'] == 'true'
+          monitor = 'MONITOR: GitHub runner could not reach any site'
+          agent = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                   '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36')
+          curl = ['curl', '-sSL', '--user-agent', agent, '--connect-timeout', '10',
+                  '--max-time', '25', '--proto', '=https']
 
-          probe() {
-            local domain=$1 first final checked_at
-            first=$(request "https://$domain/")
-            final=$first
-            if [[ "$first" != 200 ]]; then
-              sleep 30
-              final=$(request "https://$domain/")
-            fi
-            checked_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-            printf '%s %s %s\n' "$first" "$final" "$checked_at" > "$results/$domain"
-          }
+          def utc():
+              return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
-          pids=()
-          for domain in "${domains[@]}"; do
-            probe "$domain" &
-            pids+=("$!")
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
+          def runner_ip():
+              result = subprocess.run(curl + ['--fail', 'https://api.ipify.org'],
+                                      capture_output=True, text=True)
+              try:
+                  return str(ipaddress.ip_address(result.stdout.strip()))
+              except ValueError:
+                  return f'Unavailable (curl exit {result.returncode}, invalid or missing IP)'
 
-          open_issues=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
-            --jq '.[] | select(has("pull_request") | not) | {title, number}')
-          printf '| Homepage | First status | Final status | Checked (UTC) | Issue action |\n| --- | ---: | ---: | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for domain in "${domains[@]}"; do
-            read -r first final checked_at < "$results/$domain"
-            title="DOWN: $domain"
-            issue_numbers=$(jq -r --arg title "$title" 'select(.title == $title) | .number' <<< "$open_issues")
-            action=none
+          def request(url):
+              with tempfile.TemporaryDirectory() as folder:
+                  path = Path(folder) / 'headers'
+                  path.touch()
+                  result = subprocess.run(curl + ['-D', str(path), '-o', os.devnull,
+                                          '-w', '%{http_code}', url],
+                                          capture_output=True, text=True, errors='replace')
+                  headers = path.read_text(errors='replace').strip()
+              status = result.stdout.strip() or '000'
+              ok = status == '200' and result.returncode == 0
+              # Keep CDN request IDs but never publish session cookies.
+              headers = re.sub(r'(?im)^(set-cookie2?|authorization|proxy-authorization):.*',
+                               r'\1: [redacted]', headers)
+              if len(headers) > 4000:
+                  ids = re.findall(r'(?im)^x-hcdn-request-id:.*', headers)
+                  headers = '\n'.join(ids) + '\n[long headers trimmed]\n' + headers[-3500:]
+              detail = (f'{utc()} HTTP {status}, curl exit {result.returncode}\n'
+                        f'curl error: {result.stderr.strip() or "none"}\n'
+                        f'Headers:\n{headers or "(no response headers)"}')
+              return status, ok, detail
 
-            if [[ "$final" == 200 && -n "$issue_numbers" ]]; then
-              while IFS= read -r number; do
-                gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
-                  --comment "Recovered at $checked_at. https://$domain/ returned HTTP 200."
-              done <<< "$issue_numbers"
-              action=recovered
-            elif [[ "$final" != 200 && -z "$issue_numbers" ]]; then
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label uptime \
-                --body "https://$domain/ returned status $final at $checked_at after retrying. Initial status: $first. Status 000 means the request did not complete."
-              action=opened
-            elif [[ "$final" != 200 ]]; then
-              action=already-open
-            fi
-            printf '| %s | %s | %s | %s | %s |\n' "$domain" "$first" "$final" "$checked_at" "$action" >> "$GITHUB_STEP_SUMMARY"
-            printf '%s: first=%s final=%s checked=%s issue=%s\n' "$domain" "$first" "$final" "$checked_at" "$action"
-          done
+          def probe(site):
+              url = f'https://{site}/'
+              if simulate and site == sites[0]:
+                  url = 'https://does-not-exist.invalid/'
+              attempts = [request(url)]
+              if not attempts[0][1]:
+                  time.sleep(30)
+                  attempts.append(request(url))
+              first, final = attempts[0][0], attempts[-1][0]
+              details = '\n\n'.join(a[2] for a in attempts)
+              evidence = (f'### {site}\nURL: {url}\n\nFirst status: {first} · Final status: {final}\n\n'
+                          + '\n'.join('    ' + line for line in details.splitlines()))
+              return site, first, final, attempts[-1][1], utc(), evidence, len(attempts)
+
+          def gh(*args, body=None):
+              return subprocess.run(['gh', *args], input=body, text=True, check=True,
+                                    stdout=subprocess.PIPE).stdout
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          with ThreadPoolExecutor(max_workers=7) as pool:
+              ip_task = pool.submit(runner_ip)
+              results = list(pool.map(probe, sites))
+              ip = ip_task.result()
+
+          failures = [r for r in results if not r[3]]
+          shared = len(failures) == len(sites)
+          intro = f'Runner IP: {ip} · UTC: {utc()}'
+          if simulate:
+              intro += ' · Manual simulation for silverplanner.com'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              print(intro, '\n', file=summary)
+              print('| Homepage | First | Final | Result | Checked (UTC) |', file=summary)
+              print('|---|---|---|---|---|', file=summary)
+              for site, first, final, ok, stamp, evidence, tries in results:
+                  print(f'| {site} | {first} | {final} | {"OK" if ok else "Failed"} | {stamp} |', file=summary)
+              for row in results:
+                  if row[6] == 2:
+                      print('\n' + row[5], file=summary)
+
+          issues = json.loads(gh('api', '--paginate', '--slurp',
+                                 f'repos/{repo}/issues?state=open&per_page=100'))
+          def update(title, failed, evidence, recovery):
+              numbers = [str(i['number']) for page in issues for i in page
+                         if 'pull_request' not in i and i['title'] == title]
+              body = intro + '\n\n' + evidence
+              if not failed:
+                  for n in numbers:
+                      gh('issue', 'close', n, '--repo', repo, '--comment', recovery)
+              elif not numbers:
+                  gh('issue', 'create', '--repo', repo, '--title', title,
+                     '--label', 'uptime', '--body-file', '-', body=body)
+              elif title == monitor:
+                  gh('issue', 'comment', numbers[0], '--repo', repo, '--body-file', '-', body=body)
+
+          if shared or not failures:
+              update(monitor, shared, '\n\n'.join(r[5] for r in failures),
+                     f'Recovered at {utc()}. All six homepages returned HTTP 200.')
+          if not shared:
+              for site, first, final, ok, stamp, evidence, tries in results:
+                  update(f'DOWN: {site}', not ok, evidence,
+                         f'Recovered at {stamp}. https://{site}/ returned HTTP 200.')
