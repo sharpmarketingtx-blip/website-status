@@ -131,8 +131,9 @@ jobs:
               elif not numbers:
                   gh('issue', 'create', '--repo', repo, '--title', title,
                      '--label', 'uptime', '--body-file', '-', body=body)
-              elif title == monitor:
-                  gh('issue', 'comment', numbers[0], '--repo', repo, '--body-file', '-', body=body)
+              else:
+                  # One notification per incident. Repeat evidence remains in the run summary.
+                  print(f'Incident #{numbers[0]} is already open: {title}')
 
           if shared or not failures:
               update(monitor, shared, '\n\n'.join(r[5] for r in failures),
